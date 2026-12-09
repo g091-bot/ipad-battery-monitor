@@ -388,3 +388,10 @@ main { padding: clamp(16px, 2vw, 28px) 0 40px; display: grid; gap: clamp(16px, 2
   .update-bar span { flex-basis: 100%; }
   .update-bar button { flex: 1; }
 }
+
+/* 過埤國小：連線涵蓋率 */
+.usage-select {display:flex;align-items:center;gap:8px;font-weight:700;}
+.usage-select select {font:inherit;padding:7px 12px;border:1px solid #b7c9c0;border-radius:8px;background:var(--card);color:inherit;}
+.usage-summary {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;background:#e8f3ed;border-radius:12px;padding:16px;margin-bottom:8px;color:#1b5343;}
+.usage-score {display:flex;flex-direction:column;gap:2px}.usage-score strong{font-size:clamp(28px,5vw,46px);line-height:1.1}.usage-totals{font-size:14px;line-height:1.7}
+.usage-group{border:1px solid #d7e0d9;border-radius:9px;margin-top:8px;padding:10px 12px;}.usage-group summary{display:grid;grid-template-columns:minmax(75px,1fr) minmax(40px,3fr) auto;align-items:center;gap:10px;cursor:pointer;font-weight:700;}.usage-bar{height:9px;border-radius:10px;background:#dfe7e1;overflow:hidden;}.usage-bar i{display:block;height:100%;background:#278360;border-radius:10px;}.usage-slots{display:grid;grid-template-columns:repeat(auto-fill,minmax(53px,1fr));gap:6px;margin-top:8px;}.usage-slot{display:flex;flex-direction:column;align-items:center;justify-content:center;font:inherit;font-size:15px;font-weight:700;padding:7px 2px;border:1px solid #b9cbc0;border-radius:6px;min-height:47px;}.usage-slot small{font-size:10px;font-weight:500;white-space:nowrap;}.usage-slot.seen{background:#e3f3e9;color:#155d3a;}.usage-slot.old{background:#fff0d1;color:#845400;}.usage-slot.unknown{background:#eceeee;color:#505c60;}.usage-slot:is(button){cursor:pointer;}.usage-slot:focus-visible{outline:2px solid #125eaf;}.usage-panel .hint{margin:6px 0;}

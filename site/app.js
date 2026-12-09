@@ -6,7 +6,7 @@
   const REFRESH_MS = 5 * 60 * 1000;
   // 每 30 分鐘抓一次；保留排程與發布延遲空間，超過 70 分鐘才提醒「可能延遲」
   const STALE_DATA_MIN = 70;
-  const APP_VERSION = '1.10.0'; // 改版時同步改 sw.js、version.json、index.html 的 ?v=
+  const APP_VERSION = '1.12.0'; // 改版時同步改 sw.js、version.json、index.html 的 ?v=
   const FLAG = {
     critical: { t: '電量危險', c: 'var(--crit)' },
     low: { t: '電量偏低', c: 'var(--low)' },
@@ -42,7 +42,7 @@
   }
   function when(iso) {
     if (!iso) return '—';
-    return new Date(iso).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+    return new Date(iso).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
   }
   // 格號：名稱最後是「數字-數字」時（例：TEA-1-30）顯示 1-30，避免幾台都顯示成 30 分不出來
   const slotNo = (d) => {
@@ -142,7 +142,7 @@
       { n: s.needCheck, l: '學生機要檢查', sub: '充電車上電量有狀況', c: 'var(--brand)', go: '#todo' },
       { n: data.devices.filter((d) => d.kind === 'student' && d.flags.includes('critical') && !d.flags.includes('stale')).length, l: `學生機低於 ${th.critical}%`, sub: '最優先處理', c: 'var(--crit)', go: '#todo' },
       { n: data.devices.filter((d) => d.flags.includes('night')).length, l: '半夜沒充飽', sub: `${nightRange()} 回報不到 ${th.nightFull}%`, c: 'var(--night)', go: '#todo' },
-      { n: lowAll, l: `全校低於 ${th.low}%`, sub: `含老師機・共 ${s.total} 台`, c: 'var(--low)', go: '#carts' },
+      { n: lowAll, l: `全校低於 ${th.low}%`, sub: `已辨識共 ${s.total} 台`, c: 'var(--low)', go: '#carts' },
       { n: s.stale, l: `${staleDays()} 天以上沒更新電量`, sub: `失聯 ${data.devices.filter(isOffline).length} 台・有連線 ${s.stale - data.devices.filter(isOffline).length} 台`, c: 'var(--stale)', go: '#staleList' },
     ];
     $('#tiles').innerHTML = tiles.map((t, i) => `<button class="tile" data-go="${t.go}" style="--c:${t.c}"><div class="num">${t.n}</div><div class="lbl">${t.l}</div><small>${t.sub}</small></button>`).join('');
@@ -173,7 +173,7 @@
   }
 
   function renderCarts() {
-    const groups = new Map();
+    const groups = new Map((data.cartConfig || []).map(c => [c.label, []]));
     for (const d of data.devices) {
       const k = d.cartLabel; if (!groups.has(k)) groups.set(k, []);
       groups.get(k).push(d);
@@ -186,10 +186,13 @@
       const stale = list.filter((d) => d.flags.includes('stale')).length;
       const unknown = list.filter((d) => d.battery == null && !d.flags.includes('stale')).length;
       const overdue = list.filter((d) => overdueTier(d)).length;
-      const teachersOnly = list.every((d) => d.kind === 'teacher');
+      const teachersOnly = list.length && list.every((d) => d.kind === 'teacher');
+      const expected = (data.cartConfig || []).find(c => c.label === k)?.expected || list.length;
+      const cells = expected && data.cartConfig ? Array.from({length: expected}, (_, i) => list.find(d => d.slot === i + 1) || {slot: i + 1, missing: true}) : list;
       return `<div class="cart pixel-cart ${teachersOnly ? 'teacher-cart' : ''}"><div class="cart-head pixel-cart-head"><div><span class="pixel-caption">充電車</span><h3>${esc(k)}</h3></div>
-        <span class="sum">${list.length} 台${bad ? `・<b>${bad} 台要注意</b>` : (stale || unknown ? '' : '・正常')}${stale ? `・${stale} 台電量過期` : ''}${overdue ? `・<b class="sum-overdue">${overdue} 台逾 1 個月</b>` : ''}${unknown ? `・${unknown} 台電量未知` : ''}</span></div>
-        <div class="slots">${list.map((d) => {
+        <span class="sum">${list.length}/${expected} 台已辨識${list.length < expected ? `・${expected-list.length} 台未辨識` : ''}${bad ? `・<b>${bad} 台要注意</b>` : (stale || unknown || list.length < expected ? '' : '・正常')}${stale ? `・${stale} 台電量過期` : ''}${overdue ? `・<b class="sum-overdue">${overdue} 台逾 1 個月</b>` : ''}${unknown ? `・${unknown} 台電量未知` : ''}</span></div>
+        <div class="slots">${cells.map((d) => {
+          if (d.missing) return `<div class="slot-cell"><div class="slot status-missing" title="尚未辨識，不代表未使用"><span class="slot-top"><span class="n">${String(d.slot).padStart(2, '0')}</span></span><span class="v">—</span><span class="slot-status">未辨識</span></div></div>`;
           const old = d.flags.includes('stale');
           const unknown = d.battery == null;
           const warning = !old && d.flags.some((f) => PROBLEM.includes(f));
@@ -290,18 +293,55 @@
     return '電量正常 👍';
   }
 
-  // 到 Jamf 後台開這台的資產頁（網址裡的 id 就是 Jamf 行動裝置 ID）；登入由網管自己完成，這裡不放帳密
-  function jamfUrlOf(d) {
-    const base = /^https:\/\/[\w.-]+$/.test(data.jamfUrl || '') ? data.jamfUrl : '';
-    if (!base || !/^\d+$/.test(String(d.id))) return '';
-    return `${base}/mobileDevices.html?id=${encodeURIComponent(d.id)}&o=r`;
+  // 公開站不提供 Jamf 管理後台連結。
+  function jamfUrlOf() { return ''; }
+  function jamfLink() { return ''; }
+
+  // 以資料快照時間（台灣時區）計算最近一次連線／回報落在哪個期間。
+  // 這是連線涵蓋率，不是螢幕時間；沒有資料的格號單獨計數。
+  const periods = {today:'今日', week:'本週', month:'本月', term:'本學期'};
+  const TPE_OFFSET = 8 * 3600e3;
+  function periodStart(period, reference) {
+    const d = new Date(reference + TPE_OFFSET);
+    const y = d.getUTCFullYear(), m = d.getUTCMonth(), day = d.getUTCDate();
+    let start;
+    if (period === 'today') start = Date.UTC(y,m,day);
+    else if (period === 'week') start = Date.UTC(y,m,day - (d.getUTCDay()+6)%7);
+    else if (period === 'month') start = Date.UTC(y,m,1);
+    else start = m >= 7 ? Date.UTC(y,7,1) : m >= 1 ? Date.UTC(y,1,1) : Date.UTC(y-1,7,1);
+    return start - TPE_OFFSET;
   }
-  function jamfLink(d) {
-    const url = jamfUrlOf(d);
-    if (!url) return '';
-    return `<a class="btn jamf-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">🔧 到 Jamf 排查這台（另開分頁）</a>
-      <p class="jamf-note">需要網管帳號登入 Jamf 才看得到。</p>`;
+  function lastSeen(d, reference = Date.parse(data.generatedAt)) {
+    const ts = [d.contactAt,d.reportedAt].map(t => t ? Date.parse(t) : NaN).filter(t => Number.isFinite(t) && t <= reference);
+    return ts.length ? Math.max(...ts) : null;
   }
+  function usageState(d, start, reference) {
+    const t = d ? lastSeen(d, reference) : null;
+    return t === null ? 'unknown' : t >= start ? 'seen' : 'old';
+  }
+  function usageText(d, period) {
+    const reference = Date.parse(data.generatedAt);
+    const state = usageState(d,periodStart(period,reference),reference);
+    return {seen:'有連線／回報',old:'期間內無紀錄',unknown:'資料不足'}[state];
+  }
+  function renderUsage() {
+    const period = $('#usagePeriod').value, ref = Date.parse(data.generatedAt), start = periodStart(period,ref);
+    const groups = data.cartConfig || [];
+    if (!groups.length) { $('#usageSummary').textContent='等待新版分組資料，請先執行更新流程。'; $('#usageGroups').innerHTML=''; return; }
+    const rows = groups.map(c => {
+      const list = data.devices.filter(d => d.cartLabel === c.label);
+      const slots = Array.from({length:c.expected}, (_,i)=>({number:i+1,d:list.find(d=>d.slot===i+1)}));
+      const seen = slots.filter(s=>usageState(s.d,start,ref)==='seen').length;
+      const unknown = slots.filter(s=>usageState(s.d,start,ref)==='unknown').length;
+      return {...c,slots,seen,unknown,old:c.expected-seen-unknown};
+    });
+    const total = rows.reduce((s,c)=>s+c.expected,0), seen=rows.reduce((s,c)=>s+c.seen,0), unknown=rows.reduce((s,c)=>s+c.unknown,0);
+    const target = data.usageTarget || 90, need=Math.ceil(total*target/100), pct=total?seen/total*100:0;
+    $('#usageSummary').innerHTML=`<div class="usage-score"><strong>${pct.toFixed(1)}%</strong><span>${periods[period]}連線涵蓋率・${seen}/${total} 臺</span></div><div class="usage-totals">期間內無紀錄 ${total-seen-unknown} 臺・資料不足 ${unknown} 臺<br>目標 ${target}%（${need} 臺）・${seen>=need?'已達標':`尚差 ${need-seen} 臺`}</div>`;
+    $('#usageRange').textContent=`統計區間：${new Date(start).toLocaleString('zh-TW',{timeZone:'Asia/Taipei',hour12:false})} ～ ${when(data.generatedAt)}（資料快照，台灣時間）`;
+    $('#usageGroups').innerHTML=rows.map(c=>`<details class="usage-group"><summary><span>${esc(c.label)}</span><span class="usage-bar"><i style="width:${c.seen/c.expected*100}%"></i></span><b>${c.seen}/${c.expected}・${(c.seen/c.expected*100).toFixed(0)}%</b></summary><p class="hint">有紀錄 ${c.seen}・期間內無紀錄 ${c.old}・資料不足 ${c.unknown}</p><div class="usage-slots">${c.slots.map(({number,d})=>{const state=usageState(d,start,ref), text={seen:'有紀錄',old:'無紀錄',unknown:'未知'}[state]; return d?`<button type="button" class="usage-slot ${state}" data-id="${esc(d.id)}" title="${esc(usageText(d,period))}">${String(number).padStart(2,'0')}<small>${text}</small></button>`:`<span class="usage-slot unknown">${String(number).padStart(2,'0')}<small>未辨識</small></span>`;}).join('')}</div></details>`).join('');
+  }
+  $('#usagePeriod').addEventListener('change', () => data && renderUsage());
 
   function openDetail(id) {
     const d = data.devices.find((x) => x.id === id); if (!d) return;
@@ -311,8 +351,8 @@
       <dl>
         <dt>目前電量</dt><dd>${batt(d)}</dd>
         <dt>裝置名稱</dt><dd>${esc(d.name)}</dd>
-        <dt>Jamf 使用者</dt><dd>${esc(d.user || '—')}</dd>
-        <dt>機型</dt><dd>${esc(d.model)}</dd>
+        <dt>最近活動紀錄</dt><dd>${lastSeen(d) === null ? '—' : when(new Date(lastSeen(d)).toISOString())}</dd>
+        <dt>各期間連線情形</dt><dd>${Object.keys(periods).map(p=>`${periods[p]}：${usageText(d,p)}`).join('<br>')}</dd>
         <dt>電量回報時間</dt><dd>${when(d.reportedAt)}（${ago(d.reportedAt)}）</dd>
         <dt>最後連線時間</dt><dd>${when(d.contactAt)}（${ago(d.contactAt)}）</dd>
       </dl>
@@ -323,7 +363,7 @@
   }
 
   function render() {
-    applyConfig(); renderStatus(); renderTiles(); renderTodo(); renderCarts(); renderStale();
+    applyConfig(); renderStatus(); renderTiles(); renderTodo(); renderCarts(); renderStale(); renderUsage();
   }
 
   document.addEventListener('click', (e) => {
