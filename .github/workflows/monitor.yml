@@ -62,6 +62,7 @@ jobs:
 
       - name: 從 Jamf 抓最新電量
         env:
+          JAMF_SCOPE_CONFIRMED: ${{ vars.JAMF_SCOPE_CONFIRMED }}
           JAMF_URL: ${{ secrets.JAMF_URL }}
           JAMF_USER: ${{ secrets.JAMF_USER }}
           JAMF_PASSWORD: ${{ secrets.JAMF_PASSWORD }}
