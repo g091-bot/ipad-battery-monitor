@@ -11,7 +11,7 @@
 
 學校名稱、分車規則、判斷門檻都在專案根目錄的 config.json，其他學校只要改那個檔。
 
-輸出的 data.json 只放「裝置名稱、電量、回報時間、機型」，不放序號、IP、UDID 等資訊。
+公開 data.json 僅含核對後的分組格號、電量與回報時間等；不含原始名稱、使用者、Jamf ID 或後台網址。
 """
 from __future__ import annotations
 
@@ -140,13 +140,39 @@ def iso(t):
 
 
 def classify(username: str, name: str):
-    for key in (username, name):
-        key = (key or "").upper()
+    """完整比對格號；兩個欄位若指向不同格號，不猜測。"""
+    matches = set()
+    for value in (username, name):
+        key = (value or "").strip().upper()
         for prefix, label, kind in CARTS:
-            if re.search(rf"(^|[-_]){re.escape(prefix)}[-_]", key):
-                m = re.search(r"-(\d+)\s*$", key)
-                return prefix, label, kind, (int(m.group(1)) if m else None)
-    return "OTHER", OTHER, "other", None
+            pattern = rf"{re.escape(prefix)}[-_ ]?(\d{{1,3}})"
+            if prefix == "特":
+                # 也接受「特_組別文字-01」，但必須有明確格號，不公開組別文字。
+                pattern = r"特(?:[-_ ][^0-9]+[-_ ])?[-_ ]?(\d{1,3})"
+            m = re.fullmatch(pattern, key)
+            if m:
+                slot = int(m.group(1))
+                limit = next(c["expected"] for c in CFG["carts"] if c["prefix"].upper() == prefix)
+                if 1 <= slot <= limit:
+                    matches.add((prefix, label, kind, slot))
+    return next(iter(matches)) if len(matches) == 1 else ("OTHER", OTHER, "other", None)
+
+
+def public_id(cart, slot):
+    return f"{'SP' if cart == '特' else cart}-{slot:02d}"
+
+
+def select_devices(devs):
+    """僅保留明確且唯一的格號；拒絕重複、未知、非本配置裝置。"""
+    grouped = {}
+    for x in devs:
+        g, ul = x.get("general") or {}, x.get("userAndLocation") or {}
+        cart, label, kind, slot = classify(ul.get("username"), g.get("displayName"))
+        if slot is not None:
+            grouped.setdefault(public_id(cart, slot), []).append(x)
+    selected = [xs[0] for xs in grouped.values() if len(xs) == 1]
+    log(f"取得 {len(devs)} 筆；唯一且符合配置 {len(selected)} 筆；重複格號 {sum(len(xs)>1 for xs in grouped.values())} 組；其餘不公開")
+    return selected
 
 
 def is_night(t: dt.datetime):
@@ -196,17 +222,25 @@ def build(devs, prev, now):
     prev_by_id = {str(d["id"]): d for d in prev.get("devices", [])}
     cutoff = now - dt.timedelta(days=HISTORY_DAYS)
     out = []
-    for x in devs:
+    for x in select_devices(devs):
         g, h, ul = x.get("general") or {}, x.get("hardware") or {}, x.get("userAndLocation") or {}
         did = str(x.get("mobileDeviceId"))
         name = g.get("displayName") or ""
         user = ul.get("username") or ""
         cart, cart_label, kind, slot = classify(user, name)
+        pid = public_id(cart, slot)
         bat = h.get("batteryLevel")
+        if not isinstance(bat, (int, float)) or isinstance(bat, bool) or not 0 <= bat <= 100:
+            bat = None
         rep = parse_time(g.get("lastInventoryUpdateDate"))
         contact = parse_time(g.get("lastContactDate"))
 
-        hist = [list(p) for p in prev_by_id.get(did, {}).get("history", [])]
+        # 舊版本用 Jamf ID；第一次更新以同一裝置 ID 接續純電量紀錄。
+        # 新版本使用格號 ID，歷史紀錄以格號為單位。
+        old = prev_by_id.get(pid) or prev_by_id.get(did) or {}
+        hist = [[iso(parse_time(p[0])), p[1]] for p in old.get("history", [])
+                if isinstance(p, (list, tuple)) and len(p) == 2 and parse_time(p[0])
+                and isinstance(p[1], (int, float)) and not isinstance(p[1], bool) and 0 <= p[1] <= 100]
         if rep and bat is not None and all(p[0] != iso(rep) for p in hist):
             hist.append([iso(rep), bat])
         # 依時間排好：Jamf 偶爾會把「回報時間」倒回比較舊的一筆，不排序的話最新一筆會算錯
@@ -246,8 +280,8 @@ def build(devs, prev, now):
             trend = hist[-1][1] - hist[-2][1]
 
         out.append({
-            "id": did, "name": name, "user": user, "cart": cart, "cartLabel": cart_label,
-            "kind": kind, "slot": slot, "model": h.get("model") or "", "battery": bat,
+            "id": pid, "name": pid, "cart": "SP" if cart == "特" else cart, "cartLabel": cart_label,
+            "kind": kind, "slot": slot, "battery": bat,
             "reportedAt": iso(rep), "contactAt": iso(contact), "trend": trend,
             "flags": flags, "nightOf": night_of, "history": hist,
         })
@@ -351,6 +385,8 @@ def main():
         prev = load_previous(a.prev)
     except (OSError, ValueError, TypeError) as e:
         raise SystemExit(f"無法使用上一輪資料，為保護紀錄已停止更新：{e}") from e
+    if os.environ.get("JAMF_SCOPE_CONFIRMED", "").lower() != "yes":
+        raise SystemExit("尚未確認本校資料範圍與公開許可；請設定 JAMF_SCOPE_CONFIRMED=yes 後再執行。")
     now = dt.datetime.now(UTC)
     jamf = Jamf(os.environ["JAMF_URL"])
     try:
@@ -361,8 +397,10 @@ def main():
             # 「請平板回報」照設定的間隔送（預設 30 分鐘；排程每 30 分鐘跑一次，所以每次都會送）；
             # 留 5 分鐘緩衝，避免排程時間些微提早造成整整跳過一輪
             if last_cmd is None or (now - last_cmd).total_seconds() >= (interval - 5) * 60:
-                ids = ",".join(str(d["mobileDeviceId"]) for d in devs if (d.get("general") or {}).get("managed"))
+                ids = ",".join(str(d["mobileDeviceId"]) for d in select_devices(devs) if (d.get("general") or {}).get("managed"))
                 try:
+                    if not ids:
+                        raise ValueError("沒有符合配置的受管理平板")
                     jamf.post(f"/JSSResource/mobiledevicecommands/command/UpdateInventory/id/{ids}", raw=True)
                     last_cmd = now
                     log(f"已請 {ids.count(',') + 1} 台平板回報最新電量")
@@ -376,14 +414,16 @@ def main():
         jamf.logout()
 
     devices = build(devs, prev, now)
+    if not devices:
+        raise SystemExit("沒有辨識到任何符合配置的平板，停止發布以保護既有資料；請核對 Jamf 命名。")
     data = {
         "generatedAt": iso(now),
         "school": CFG.get("school", {}),
         "thresholds": {"low": LOW, "critical": CRITICAL, "nightFull": NIGHT_FULL, "staleHours": STALE_HOURS,
                        "nightStart": "%02d:%02d" % NIGHT_START, "nightEnd": "%02d:%02d" % NIGHT_END},
-        "carts": [label for _, label, _ in CARTS] + [OTHER],
-        # 詳情窗「到 Jamf 排查」按鈕用：只放主機網址（登入仍需網管自己輸入帳密），不放任何帳密
-        "jamfUrl": (CFG.get("jamfConsoleUrl") or os.environ.get("JAMF_URL") or "").rstrip("/"),
+        "carts": [label for _, label, _ in CARTS],
+        "cartConfig": [{"label": c["label"], "expected": c["expected"]} for c in CFG["carts"]],
+        "usageTarget": CFG.get("usageTarget", 90),
         "summary": summarize(devices),
         "devices": devices,
         "alerted": notify(devices, prev, now),
